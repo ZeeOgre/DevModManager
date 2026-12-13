@@ -6,10 +6,10 @@
 - Nothing yet.
 
 ### Changed
-- Nothing yet.
+- Update publishing actions to Node 24 and replace deprecated release-asset uploads with the GitHub CLI.
 
 ### Fixed
-- Nothing yet.
+- Use trim-safe JSON serialization for shared catalog, metadata, store enrichment, and GitHub repository requests.
 
 ## Version 0.4.3
 

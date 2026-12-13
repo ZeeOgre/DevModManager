@@ -123,7 +123,7 @@ public static class SteamDataEnrichment
         Dictionary<string, Envelope>? dict;
         try
         {
-            dict = JsonSerializer.Deserialize<Dictionary<string, Envelope>>(json, JsonOpts);
+            dict = JsonSerializer.Deserialize(json, SteamJsonContext.Default.DictionaryStringEnvelope);
         }
         catch (JsonException)
         {
@@ -246,13 +246,8 @@ public static class SteamDataEnrichment
         StoreDataEnrichmentBase.StampEnrichmentUtc(snap.StoreMetadata);
     }
 
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        PropertyNameCaseInsensitive = true
-    };
-
     // appdetails response is: { "22380": { "success": true, "data": { ... } } }
-    private sealed class Envelope
+    internal sealed class Envelope
     {
         [JsonPropertyName("success")]
         public bool Success { get; set; }
@@ -261,7 +256,7 @@ public static class SteamDataEnrichment
         public Data? Data { get; set; }
     }
 
-    private sealed class Data
+    internal sealed class Data
     {
         [JsonPropertyName("type")]
         public string? Type { get; set; }
@@ -306,7 +301,7 @@ public static class SteamDataEnrichment
         public ReleaseDate? ReleaseDate { get; set; }
     }
 
-    private sealed class ReleaseDate
+    internal sealed class ReleaseDate
     {
         [JsonPropertyName("date")]
         public string? Date { get; set; }

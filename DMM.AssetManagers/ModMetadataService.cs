@@ -30,7 +30,7 @@ public static class ModMetadataService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var achlistJson = JsonSerializer.Serialize(achlist, new JsonSerializerOptions { WriteIndented = true });
+        var achlistJson = JsonSerializer.Serialize(achlist, MetadataJsonContext.Default.ListString);
         File.WriteAllText(achlistPath, achlistJson);
 
         // Write .achlist_warn if warn entries are provided
@@ -41,7 +41,7 @@ public static class ModMetadataService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var achlistWarnJson = JsonSerializer.Serialize(warnList, new JsonSerializerOptions { WriteIndented = true });
+            var achlistWarnJson = JsonSerializer.Serialize(warnList, MetadataJsonContext.Default.ListString);
             File.WriteAllText(achlistWarnPath, achlistWarnJson);
         }
 
@@ -53,54 +53,31 @@ public static class ModMetadataService
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var achlistDiscardJson = JsonSerializer.Serialize(discardList, new JsonSerializerOptions { WriteIndented = true });
+            var achlistDiscardJson = JsonSerializer.Serialize(discardList, MetadataJsonContext.Default.ListString);
             File.WriteAllText(achlistDiscardPath, achlistDiscardJson);
         }
 
         var catalogPath = Path.Combine(metadataFolder, "catalog.json");
-        var catalogPayload = new
-        {
-            mod = modName,
-            plugin = pluginName,
-            generatedUtc = DateTimeOffset.UtcNow,
-            files = entries
-                .OrderBy(x => x.RelativeDataPath, StringComparer.OrdinalIgnoreCase)
-                .Select(x => new
-                {
-                    pcPath = x.RelativeDataPath,
-                    xboxPath = x.XboxRelativePath,
-                    ps5Path = x.Ps5RelativePath,
-                    tifPath = x.TifRelativePath
-                })
-                .ToList()
-        };
-        var catalogJson = JsonSerializer.Serialize(catalogPayload, new JsonSerializerOptions { WriteIndented = true });
+        var catalogPayload = new MetadataCatalog(
+            modName, pluginName, DateTimeOffset.UtcNow,
+            entries.OrderBy(x => x.RelativeDataPath, StringComparer.OrdinalIgnoreCase)
+                .Select(x => new MetadataFile(x.RelativeDataPath, x.XboxRelativePath, x.Ps5RelativePath, x.TifRelativePath))
+                .ToList());
+        var catalogJson = JsonSerializer.Serialize(catalogPayload, MetadataJsonContext.Default.MetadataCatalog);
         File.WriteAllText(catalogPath, catalogJson);
 
         var reviewPath = Path.Combine(metadataFolder, "dependency-review.json");
-        var reviewPayload = new
-        {
-            mod = modName,
-            plugin = pluginName,
-            generatedUtc = DateTimeOffset.UtcNow,
-            highProbabilityKeep = (discovery?.HighProbabilityKeep ?? new List<string>())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                .ToList(),
-            highProbabilityDiscard = (discovery?.HighProbabilityDiscard ?? new List<string>())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                .ToList(),
-            undefinedDiscard = (discovery?.UndefinedDiscard ?? new List<string>())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                .ToList(),
-            definiteKeep = (discovery?.DefiniteKeep ?? new List<string>())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
-                .ToList()
-        };
-        var reviewJson = JsonSerializer.Serialize(reviewPayload, new JsonSerializerOptions { WriteIndented = true });
+        var reviewPayload = new MetadataReview(
+            modName, pluginName, DateTimeOffset.UtcNow,
+            (discovery?.HighProbabilityKeep ?? new List<string>())
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+            (discovery?.HighProbabilityDiscard ?? new List<string>())
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+            (discovery?.UndefinedDiscard ?? new List<string>())
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+            (discovery?.DefiniteKeep ?? new List<string>())
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList());
+        var reviewJson = JsonSerializer.Serialize(reviewPayload, MetadataJsonContext.Default.MetadataReview);
         File.WriteAllText(reviewPath, reviewJson);
     }
 }

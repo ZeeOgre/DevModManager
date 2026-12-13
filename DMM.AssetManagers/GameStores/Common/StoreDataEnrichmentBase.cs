@@ -148,7 +148,7 @@ public static class StoreDataEnrichmentBase
                 Files = files
             };
 
-            var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+            var json = JsonSerializer.Serialize(payload, StoreManifestJsonContext.Default.BaseGameFileManifest);
             File.WriteAllText(manifestPath, json);
 
             SetAlways(app.StoreMetadata, BaseGameManifestPathKey, manifestPath);
@@ -180,7 +180,7 @@ public static class StoreDataEnrichmentBase
             EnrichWithBaseGameFileManifest(storeKey, app, issues);
     }
 
-    private sealed record BaseGameFileManifest
+    internal sealed record BaseGameFileManifest
     {
         public required string StoreKey { get; init; }
         public required string StoreAppId { get; init; }
@@ -192,7 +192,7 @@ public static class StoreDataEnrichmentBase
         public required IReadOnlyList<BaseGameFileManifestEntry> Files { get; init; }
     }
 
-    private sealed record BaseGameFileManifestEntry
+    internal sealed record BaseGameFileManifestEntry
     {
         public required string RelativePath { get; init; }
         public required long SizeBytes { get; init; }

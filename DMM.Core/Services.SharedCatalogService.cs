@@ -19,7 +19,7 @@ public sealed class SharedCatalogService
         try
         {
             var json = File.ReadAllText(path);
-            var document = JsonSerializer.Deserialize<SharedCatalogDocument>(json);
+            var document = JsonSerializer.Deserialize(json, CoreJsonContext.Default.SharedCatalogDocument);
             return document ?? new SharedCatalogDocument();
         }
         catch
@@ -52,7 +52,7 @@ public sealed class SharedCatalogService
 
         var path = GetPath(repoRoot);
         Directory.CreateDirectory(Path.GetDirectoryName(path) ?? repoRoot);
-        var json = JsonSerializer.Serialize(document, new JsonSerializerOptions { WriteIndented = true });
+        var json = JsonSerializer.Serialize(document, CoreJsonContext.Default.SharedCatalogDocument);
         File.WriteAllText(path, json);
     }
 
