@@ -56,12 +56,17 @@ function Run-Git {
     }
 
     try {
-        # Invoke git directly, capture combined stdout/stderr and exit code
-        $output = & $gitCmd @Args 2>&1
-        $exit = $LASTEXITCODE
-        $stdOut = ""
-        $stdErr = ""
-        if ($output) { $stdOut = ($output -join "`n") }
+        # Git uses stderr for progress even when it succeeds; do not turn it into a terminating error.
+        $previousErrorAction = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $output = & $gitCmd @Args 2>&1
+            $exit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousErrorAction
+        }
+        $stdOut = (($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n")
+        $stdErr = (($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n")
 
         # Persist diagnostics
         $argStr = [string]::Join(" ", ($Args | ForEach-Object { if ($_ -eq $null) { "" } else { $_ } } ))
@@ -75,6 +80,25 @@ function Run-Git {
         $errMsg = $_.Exception.Message
         "Run-Git error: $errMsg" | Out-File -FilePath $dbgFile -Append -Encoding utf8
         return @{ ExitCode = -1; StdOut = ""; StdErr = $errMsg }
+    }
+}
+
+function Assert-ReleaseNotes([string] $Version) {
+    $extractor = Join-Path $repoRoot 'scripts\Get-ReleaseNotes.ps1'
+    $changelog = Join-Path $repoRoot 'CHANGELOG.md'
+    $shell = (Get-Process -Id $PID).Path
+    $previousErrorAction = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = & $shell -NoProfile -File $extractor -Version $Version -ChangelogPath $changelog -ValidateOnly 2>&1
+        $exit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($exit -ne 0) {
+        $message = "Release notes validation failed for $Version`: $($output -join "`n")"
+        $message | Out-File -FilePath $dbgFile -Append -Encoding utf8
+        throw $message
     }
 }
 
@@ -159,7 +183,7 @@ switch ($tagSource) {
 }
 
 # Ensure working tree is clean unless forced
-$statusRes = Run-Git "status" "--porcelain"
+$statusRes = Run-Git "status" "--porcelain" "--no-renames" "--untracked-files=all"
 
 if ($null -eq $statusRes) {
     Write-Error "Internal error: Run-Git returned no result for 'git status'."
@@ -206,6 +230,11 @@ if ($revRes.ExitCode -eq 0) {
     "Tag $Tag already exists locally" | Out-File -FilePath $dbgFile -Append -Encoding utf8
 }
 
+# Fail before creating commits or tags if the release workflow cannot find its notes.
+if ($tagSource -eq 'version-file' -and -not $tagAlreadyExists) {
+    Assert-ReleaseNotes $Tag.TrimStart('v')
+}
+
 # Handle uncommitted changes
 if ($hasUncommittedChanges -and -not $Force) {
     # If AutoCommit is requested, validate changed files
@@ -213,10 +242,12 @@ if ($hasUncommittedChanges -and -not $Force) {
         # Extract changed paths from porcelain output
         $changed = @()
         foreach ($line in ($stdOut -split "`n")) {
-            $l = $line.Trim()
+            $l = $line.TrimEnd("`r")
             if (-not $l) { continue }
-            if ($l -match '^[\s\S]{0,}\s{1,}(.+)$') { $p = $matches[1].Trim() } else { $p = $l }
-            $changed += $p
+            if ($l.Length -lt 4) { throw "Unexpected git status entry: $l" }
+            $path = $l.Substring(3)
+            if ($path -match '^"([^"\\]*)"$') { $path = $matches[1] }
+            $changed += $path
         }
 
         # allowed patterns (relative paths). Modify as needed.
@@ -224,8 +255,14 @@ if ($hasUncommittedChanges -and -not $Force) {
             'DMM.Standalone.DependencyChecker/*',
             'DMM.Installer/*',
             'DMM.Avalonia/*',
+            'DMM.Tests/*',
             'scripts/*',
             'Properties/*',
+            'Directory.Packages.props',
+            'README.md',
+            'THIRD_PARTY_NOTICES.md',
+            'CHANGELOG.md',
+            'PUBLISHING_CHANGES.md',
             'TriggerRelease.targets',  # allow committing the targets file when we auto-bump
             '.github/workflows/publish.yml'  # allow workflow release notes updates
         )
@@ -240,8 +277,8 @@ if ($hasUncommittedChanges -and -not $Force) {
         }
 
         if ($unsafe.Count -gt 0) {
-            Write-Error "AutoCommit refused: changed files outside allowed paths:`n$($unsafe -join "`n")"
             "AutoCommit refused: $($unsafe -join ', ')" | Out-File -FilePath $dbgFile -Append -Encoding utf8
+            Write-Error "AutoCommit refused: changed files outside allowed paths:`n$($unsafe -join "`n")"
             exit 3
         }
 
@@ -307,6 +344,7 @@ if ($tagAlreadyExists) {
             # bump
             $patch++
             $newVer = "{0}.{1}.{2}" -f $major, $minor, $patch
+            Assert-ReleaseNotes $newVer
 
             # Write new version (no leading v in file)
             Set-Content -Path $versionFilePath -Value $newVer -Encoding UTF8
@@ -353,7 +391,7 @@ if ($tagAlreadyExists) {
                     $pushCommitRes = Run-Git "push" "origin" "HEAD"
                     if ($pushCommitRes.ExitCode -ne 0) {
                         "Push commit failed (attempt $attempt). ExitCode: $($pushCommitRes.ExitCode). StdErr: $($pushCommitRes.StdErr)" | Out-File -FilePath $dbgFile -Append -Encoding utf8
-                        # Don't fail here - tag push might still work
+                        throw "Failed to push release commit $commitSha to origin: $($pushCommitRes.StdErr)"
                     } else {
                         "Pushed commit $commitSha to origin" | Out-File -FilePath $dbgFile -Append -Encoding utf8
                     }
@@ -362,6 +400,10 @@ if ($tagAlreadyExists) {
                 # Push tag to origin (robust handling)
                 "Attempting to push tag $Tag to origin" | Out-File -FilePath $dbgFile -Append -Encoding utf8
                 $pushRes = Run-Git "push" "origin" "refs/tags/$Tag"
+                if ($pushRes.ExitCode -ne 0) {
+                    "Push failed for tag $Tag. ExitCode: $($pushRes.ExitCode). StdErr: $($pushRes.StdErr)" | Out-File -FilePath $dbgFile -Append -Encoding utf8
+                    throw "Failed to push tag $Tag to origin: $($pushRes.StdErr)"
+                }
 
                 # Consider 'Everything up-to-date' a success
                 $alreadyUpToDate = $false
@@ -440,6 +482,10 @@ if (-not $TagCreated) {
     # Push tag to origin (robust handling)
     "Attempting to push tag $Tag to origin" | Out-File -FilePath $dbgFile -Append -Encoding utf8
     $pushRes = Run-Git "push" "origin" "refs/tags/$Tag"
+    if ($pushRes.ExitCode -ne 0) {
+        "Push failed for tag $Tag. ExitCode: $($pushRes.ExitCode). StdErr: $($pushRes.StdErr)" | Out-File -FilePath $dbgFile -Append -Encoding utf8
+        throw "Failed to push tag $Tag to origin: $($pushRes.StdErr)"
+    }
 
     # Consider 'Everything up-to-date' a success (sometimes git prints it without zero exit code)
     $alreadyUpToDate = $false

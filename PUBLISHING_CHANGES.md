@@ -55,6 +55,8 @@ Outputs will be in: `DMM.Standalone.DependencyChecker\dist\`
 - `dist\dmmdeps\` - framework-dependent (multiple files)
 - `dist\dmmdeps_fat.exe` - self-contained (single file)
 
+The IDE FullRelease configuration can also auto-commit allowed release changes and push a tag. Before running it, add a non-empty `CHANGELOG.md` section for the version being released; if the current version is already tagged, add the next patch version's section. The release script validates those notes before changing the version or creating a commit. Changes outside its allowlist must be committed separately.
+
 ### Testing the Builds
 
 **Framework-Dependent**:

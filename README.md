@@ -48,6 +48,8 @@ YourMod.achlist
 YourMod.achlist_warn
 YourMod.achlist_discard
 YourMod_deps.csv
+YourMod_deps_parent.csv
+YourMod_deps_missing.csv
 YourMod_deps.json
 ```
 
@@ -73,11 +75,19 @@ These entries are normally excluded from packaging but are retained for review a
 
 ### `_deps.csv`
 
-A detailed spreadsheet-friendly dependency report containing file paths, asset types, platform paths, discovery sources, and related metadata.
+A spreadsheet-friendly list used for all-files backups, containing file paths, asset types, platform paths, and discovery sources. Parent archive matches and missing files are excluded; `--preserve-parent-mat` retains matching parent materials. Backup-only source files remain included.
+
+### `_deps_parent.csv`
+
+Parent archive matches for review, including the archive that supplied each match. Explicitly preserved parent materials also appear in `_deps.csv`.
+
+### `_deps_missing.csv`
+
+Missing references recorded during discovery, including ignored file-not-found diagnostics when `--verbose` is enabled. The file is written even when no missing references are recorded.
 
 ### `_deps.json`
 
-The full dependency manifest in JSON format.
+The full dependency manifest in JSON format, including parent matches and missing references.
 
 This file is omitted when using `--silent`.
 

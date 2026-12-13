@@ -697,74 +697,50 @@ namespace DmmDep
                 Log.Info("[5] Collecting voice files...");
                 CollectVoiceAssets(manifest, achlistPaths, pluginName, gameRoot, xboxDataRoot, ps5DataRoot);
 
-                // ---- 6. Scripts (Bethesda Script Name format with imports) ----
-                static string ToPscRel(string name) =>
-                    NormalizeRel(Path.Combine("Data", "Scripts", "Source", name.Replace(':', '\\') + ".psc"));
-                static string ToPexRel(string name) =>
-                    NormalizeRel(Path.Combine("Data", "Scripts", name.Replace(':', '\\') + ".pex"));
+                // ---- 6. Scripts referenced by the plugin and compiled scripts ----
+                Log.Info("[6] Script discovery from plugin text and PEX references...");
 
-                Log.Info("[6] Script discovery from plugin text + PSC imports...");
-                Log.Warn("[NOTE] Script files (PSC/PEX) may be overrepresented; only filesystem presence is checked, not parent archives (probable future enhancement).");
-
-                var rootScriptNames = ExtractScriptNamesFromPlugin(pluginBytes, gameRoot);
+                var rootScriptNames = ExtractScriptNamesFromPlugin(pluginBytes, gameRoot, parentArchiveIndex);
                 Log.Info($"[6] Root script names from plugin: {rootScriptNames.Count}");
 
-                var allScriptNames = ExpandScriptImports(rootScriptNames, gameRoot);
-                Log.Info($"[6] After PSC imports: {allScriptNames.Count} total script names");
+                var scripts = PexScriptWalker.Walk(rootScriptNames, gameRoot, parentArchiveIndex);
+                Log.Info($"[6] PEX walk: {scripts.LooseScripts.Count} loose, {scripts.ParentScripts.Count} parent, {scripts.MissingScripts.Count} missing scripts");
+                foreach (string warning in scripts.Warnings)
+                    Log.Warn($"[6] PEX dynamic reference: {warning}");
 
                 var pscSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var pexSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-                foreach (var name in allScriptNames)
+                foreach (var name in scripts.LooseScripts.Concat(scripts.MissingScripts.Where(rootScriptNames.Contains)))
                 {
                     string pscRel = ScriptNameToPscRel(name);
-                    string pexRel = ScriptNameToPexRel(name);
-
-                    string fullPsc = Path.Combine(gameRoot, pscRel);
-                    string fullPex = Path.Combine(gameRoot, pexRel);
-
-                    if (File.Exists(fullPsc) && pscSet.Add(pscRel))
+                    if (File.Exists(Path.Combine(gameRoot, pscRel)) && pscSet.Add(pscRel))
                     {
                         if (options.IncludePsc)
-                            AddFile(manifest, achlistPaths, pscRel, FileKind.Psc, "script-psc-or-import", gameRoot, xboxDataRoot);
+                            AddFile(manifest, achlistPaths, pscRel, FileKind.Psc, "script-psc-reference", gameRoot, xboxDataRoot);
                         else
-                            AddBackupOnlyFile(manifest, pscRel, "script-psc-or-import");
+                            AddBackupOnlyFile(manifest, pscRel, "script-psc-reference");
                     }
-
-                    if (File.Exists(fullPex) && pexSet.Add(pexRel))
-                        AddFile(manifest, achlistPaths, pexRel, FileKind.Pex, "script-pex-or-import", gameRoot, xboxDataRoot);
                 }
 
-                var pscSetSnapshot = new HashSet<string>(pscSet, StringComparer.OrdinalIgnoreCase);
-                var importRegex = new Regex(@"^\s*import\s+([A-Za-z0-9_:.]+)", RegexOptions.IgnoreCase | RegexOptions.Multiline);
-
-                foreach (var pscRel in pscSetSnapshot)
+                foreach (var name in scripts.LooseScripts)
                 {
-                    string fullPsc = Path.Combine(gameRoot, pscRel);
-                    if (!File.Exists(fullPsc)) continue;
-
-                    string text = File.ReadAllText(fullPsc);
-                    foreach (Match m in importRegex.Matches(text))
-                    {
-                        string importName = m.Groups[1].Value.Trim();
-
-                        string impPscRel = ToPscRel(importName);
-                        string impPexRel = ToPexRel(importName);
-
-                        if (File.Exists(Path.Combine(gameRoot, impPscRel)) && pscSet.Add(impPscRel))
-                        {
-                            if (options.IncludePsc)
-                                AddFile(manifest, achlistPaths, impPscRel, FileKind.Psc, "psc-import", gameRoot, xboxDataRoot);
-                            else
-                                AddBackupOnlyFile(manifest, impPscRel, "psc-import");
-                        }
-
-                        if (File.Exists(Path.Combine(gameRoot, impPexRel)) && pexSet.Add(impPexRel))
-                            AddFile(manifest, achlistPaths, impPexRel, FileKind.Pex, "pex-from-psc-import", gameRoot, xboxDataRoot);
-                    }
+                    string pexRel = ScriptNameToPexRel(name);
+                    if (pexSet.Add(pexRel))
+                        AddFile(manifest, achlistPaths, pexRel, FileKind.Pex, "script-pex-reference", gameRoot, xboxDataRoot);
                 }
 
-                Log.Info($"[6] After PSC imports: {pscSet.Count} PSC, {pexSet.Count} PEX");
+                foreach (var (name, archive) in scripts.ParentScripts)
+                    manifest.Files.Add(new FileEntry { PcPath = ScriptNameToPexRel(name), Kind = "parentmatch", Source = $"parent-archive:{archive}" });
+
+                foreach (var name in scripts.MissingScripts)
+                {
+                    string path = ScriptNameToPexRel(name);
+                    Log.Warn($"[6] Missing referenced PEX: {path}");
+                    manifest.Files.Add(new FileEntry { PcPath = path, Kind = "missing", Source = "pex-reference" });
+                }
+
+                Log.Info($"[6] Scripts collected: {pscSet.Count} PSC, {pexSet.Count} PEX");
 
                 // ---- 7. Check for parent archive matches using cached index ----
                 Log.Info("[7] Loading parent archive index (cached)...");
@@ -912,8 +888,16 @@ namespace DmmDep
                 Log.Info($"Wrote achlist_discard : {achlistDiscardPath} (total {achlistDiscard.Count})");
 
                 string csvPath = Path.Combine(outputRoot, pluginName + "_deps.csv");
-                WriteDepsCsv(csvPath, manifest.Files);
-                Log.Info($"Wrote deps (csv) : {csvPath} (total {manifest.Files.Count})");
+                int csvCount = WriteBackupDepsCsv(csvPath, manifest.Files, options.PreserveParentMat);
+                Log.Info($"Wrote deps (csv) : {csvPath} (total {csvCount})");
+
+                string parentCsvPath = Path.Combine(outputRoot, pluginName + "_deps_parent.csv");
+                int parentCsvCount = WriteParentDepsCsv(parentCsvPath, manifest.Files);
+                Log.Info($"Wrote parent deps (csv): {parentCsvPath} (total {parentCsvCount})");
+
+                string missingCsvPath = Path.Combine(outputRoot, pluginName + "_deps_missing.csv");
+                int missingCsvCount = WriteMissingDepsCsv(missingCsvPath, manifest.Files);
+                Log.Info($"Wrote missing deps (csv): {missingCsvPath} (total {missingCsvCount})");
 
                 string jsonPath = Path.Combine(outputRoot, pluginName + "_deps.json");
                 if (!options.Silent)
@@ -941,7 +925,9 @@ namespace DmmDep
             Console.WriteLine("  <plugin>.achlist         Files to include (exist on disk, referenced by plugin)");
             Console.WriteLine("  <plugin>.achlist_warn    Files with warnings (unclassified or questionable)");
             Console.WriteLine("  <plugin>.achlist_discard Files to discard (referenced but not found on disk)");
-            Console.WriteLine("  <plugin>_deps.csv        Dependency manifest (CSV format)");
+            Console.WriteLine("  <plugin>_deps.csv        Backup file list (CSV format)");
+            Console.WriteLine("  <plugin>_deps_parent.csv Parent archive matches (CSV format)");
+            Console.WriteLine("  <plugin>_deps_missing.csv Missing references (CSV format)");
             Console.WriteLine("  <plugin>_deps.json       Dependency manifest (JSON format, unless --silent)");
             Console.WriteLine();
             Console.WriteLine("Options:");
@@ -956,7 +942,8 @@ namespace DmmDep
             Console.WriteLine("  --verbose             Emit detailed ignored/missing-file diagnostics and record ignored-filenotfound entries in deps outputs.");
             Console.WriteLine("  --smartclobber        Seed candidates from existing .achlist (captures manual overrides like Data\\Interface\\mapicons.swf).");
             Console.WriteLine("  --rebuildcache        Force rebuild of parent archive cache (useful if game updated).");
-            Console.WriteLine("  --include-psc         Include .psc script source files in achlist (for distributing source code).");
+            Console.WriteLine("  --include-psc         Include available .psc sources for discovered PEX files in achlist.");
+            Console.WriteLine("                        Script dependencies are discovered from PEX, not PSC imports.");
             Console.WriteLine("  --preserve-parent-mat Include parent-archive .mat files in achlist without scanning their referenced files.");
         }
 
@@ -1701,20 +1688,39 @@ namespace DmmDep
             sw.Flush();
         }
 
+        private static bool IsMissingDependency(FileEntry file) =>
+            file.Kind.Equals("missing", StringComparison.OrdinalIgnoreCase) ||
+            file.Source.StartsWith("ignored-filenotfound:", StringComparison.OrdinalIgnoreCase);
+
+        internal static int WriteBackupDepsCsv(string path, IEnumerable<FileEntry> files, bool preserveParentMat) =>
+            WriteDepsCsv(path, files.Where(f =>
+                !IsMissingDependency(f) &&
+                (!f.Kind.Equals("parentmatch", StringComparison.OrdinalIgnoreCase) ||
+                 (preserveParentMat && f.PcPath.EndsWith(".mat", StringComparison.OrdinalIgnoreCase)))));
+
+        internal static int WriteParentDepsCsv(string path, IEnumerable<FileEntry> files) =>
+            WriteDepsCsv(path, files.Where(f => f.Kind.Equals("parentmatch", StringComparison.OrdinalIgnoreCase)));
+
+        internal static int WriteMissingDepsCsv(string path, IEnumerable<FileEntry> files) =>
+            WriteDepsCsv(path, files.Where(IsMissingDependency));
+
         // Lightweight CSV writer for dependencies
-        private static void WriteDepsCsv(string path, IEnumerable<FileEntry> files)
+        private static int WriteDepsCsv(string path, IEnumerable<FileEntry> files)
         {
             using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
             using var sw = new StreamWriter(fs, Encoding.UTF8);
             sw.WriteLine("kind,source,pcpath,xboxpath,ps5path");
+            int count = 0;
             foreach (var f in files.OrderBy(x => x.Kind).ThenBy(x => x.PcPath, StringComparer.OrdinalIgnoreCase))
             {
                 string pc = (f.PcPath ?? "").Replace(',', ';');
                 string xb = (f.XboxPath ?? "").Replace(',', ';');
                 string ps5 = (f.PS5Path ?? "").Replace(',', ';');
                 sw.WriteLine($"{f.Kind},{f.Source},{pc},{xb},{ps5}");
+                count++;
             }
             sw.Flush();
+            return count;
         }
 
         private static void WriteDepsJson(string path, DependencyManifest manifest)
@@ -1746,7 +1752,7 @@ namespace DmmDep
 
 
         // Find colon-delimited tokens in plugin that correspond to valid scripts
-        private static HashSet<string> ExtractScriptNamesFromPlugin(byte[] pluginBytes, string gameRoot)
+        private static HashSet<string> ExtractScriptNamesFromPlugin(byte[] pluginBytes, string gameRoot, IReadOnlyDictionary<string, string> parentArchiveIndex)
         {
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1757,7 +1763,7 @@ namespace DmmDep
             // Match tokens like Foo:Bar or Foo:Bar:Baz etc.
             // First segment: [A-Za-z0-9_]+
             // Then one or more ":segment" parts.
-            var rx = new Regex(@"\b([A-Za-z0-9_]+(?::[A-Za-z0-9_]+)+)\b",
+            var rx = new Regex(@"\b([A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)+)\b",
                                RegexOptions.Multiline);
 
             foreach (Match m in rx.Matches(text))
@@ -1772,55 +1778,14 @@ namespace DmmDep
                 string fullPsc = Path.Combine(gameRoot, pscRel);
                 string fullPex = Path.Combine(gameRoot, pexRel);
 
-                // Only keep candidates that actually exist as PSC or PEX on disk.
-                if (File.Exists(fullPsc) || File.Exists(fullPex))
+                // Parent scripts may exist only inside an archive.
+                if (File.Exists(fullPsc) || File.Exists(fullPex) || parentArchiveIndex.ContainsKey(pexRel.ToLowerInvariant()))
                 {
                     names.Add(candidate);
                 }
             }
 
             return names;
-        }
-
-        // Expand PSC imports to include all dependent scripts
-        private static HashSet<string> ExpandScriptImports(HashSet<string> rootNames, string gameRoot)
-        {
-            var all = new HashSet<string>(rootNames, StringComparer.OrdinalIgnoreCase);
-            var queue = new Queue<string>(rootNames);
-
-            var importRegex = new Regex(@"^\s*import\s+([A-Za-z0-9_:.]+)",
-                                        RegexOptions.IgnoreCase | RegexOptions.Multiline);
-
-            while (queue.Count > 0)
-            {
-                string name = queue.Dequeue();
-                string pscRel = ScriptNameToPscRel(name);
-                string fullPsc = Path.Combine(gameRoot, pscRel);
-
-                if (!File.Exists(fullPsc))
-                    continue;
-
-                string text = File.ReadAllText(fullPsc);
-                foreach (Match m in importRegex.Matches(text))
-                {
-                    string importName = m.Groups[1].Value.Trim();
-                    if (importName.Length == 0)
-                        continue;
-
-                    string pscRelImp = ScriptNameToPscRel(importName);
-                    string pexRelImp = ScriptNameToPexRel(importName);
-
-                    bool exists = File.Exists(Path.Combine(gameRoot, pscRelImp)) ||
-                                  File.Exists(Path.Combine(gameRoot, pexRelImp));
-
-                    if (exists && all.Add(importName))
-                    {
-                        queue.Enqueue(importName);
-                    }
-                }
-            }
-
-            return all;
         }
 
 

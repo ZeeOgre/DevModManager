@@ -11,6 +11,16 @@
 ### Fixed
 - Nothing yet.
 
+## Version 0.4.2
+
+### Added
+- Discover Papyrus script dependencies from compiled PEX files, with separate parent and missing dependency CSV reports.
+
+### Fixed
+- Exclude parent archive matches and missing references from all-files backups, except explicitly preserved parent materials.
+- Allow release-related tests, documentation, notices, and central package changes through the release auto-commit check.
+- Handle Git's progress output correctly in Windows PowerShell and validate release notes before an automatic version bump.
+
 ## Version 0.4.1
 
 ### Changed
