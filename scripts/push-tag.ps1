@@ -230,6 +230,39 @@ if ($revRes.ExitCode -eq 0) {
     "Tag $Tag already exists locally" | Out-File -FilePath $dbgFile -Append -Encoding utf8
 }
 
+# A repeated build of the same clean release must not create another version.
+if ($tagAlreadyExists -and -not $hasUncommittedChanges) {
+    $headRes = Run-Git "rev-parse" "--verify" "HEAD"
+    $tagCommitRes = Run-Git "rev-parse" "--verify" "refs/tags/$Tag^{commit}"
+    if ($headRes.ExitCode -ne 0 -or $tagCommitRes.ExitCode -ne 0) {
+        throw "Cannot verify whether tag $Tag points to HEAD: $($headRes.StdErr) $($tagCommitRes.StdErr)"
+    }
+    if ($headRes.StdOut.Trim() -eq $tagCommitRes.StdOut.Trim()) {
+        $remoteRes = Run-Git "ls-remote" "--tags" "origin" "refs/tags/$Tag"
+        if ($remoteRes.ExitCode -ne 0) {
+            throw "Cannot check remote tag $Tag`: $($remoteRes.StdErr)"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($remoteRes.StdOut)) {
+            $remoteFields = $remoteRes.StdOut.Trim() -split '\s+'
+            if ($remoteFields.Count -ne 2 -or $remoteFields[0] -ne $revRes.StdOut.Trim() -or $remoteFields[1] -cne "refs/tags/$Tag") {
+                throw "Remote tag $Tag does not match the local tag; refusing to overwrite it."
+            }
+            Write-Host "Tag $Tag already points to HEAD and is on origin; no release needed."
+            "Tag $Tag already points to HEAD and matches origin; no release needed." | Out-File -FilePath $dbgFile -Append -Encoding utf8
+            exit 0
+        }
+
+        if ($tagSource -eq 'version-file') { Assert-ReleaseNotes $Tag.TrimStart('v') }
+        $pushCommitRes = Run-Git "push" "origin" "HEAD"
+        if ($pushCommitRes.ExitCode -ne 0) { throw "Failed to push release commit to origin: $($pushCommitRes.StdErr)" }
+        $pushTagRes = Run-Git "push" "origin" "refs/tags/$Tag"
+        if ($pushTagRes.ExitCode -ne 0) { throw "Failed to push tag $Tag to origin: $($pushTagRes.StdErr)" }
+        Write-Host "Pushed existing tag $Tag to origin."
+        "Pushed existing tag $Tag to origin." | Out-File -FilePath $dbgFile -Append -Encoding utf8
+        exit 0
+    }
+}
+
 # Fail before creating commits or tags if the release workflow cannot find its notes.
 if ($tagSource -eq 'version-file' -and -not $tagAlreadyExists) {
     Assert-ReleaseNotes $Tag.TrimStart('v')

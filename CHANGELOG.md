@@ -11,6 +11,11 @@
 ### Fixed
 - Nothing yet.
 
+## Version 0.4.3
+
+### Fixed
+- Rebuilding an already released commit no longer attempts an unnecessary version bump, and an interrupted tag push can be retried safely.
+
 ## Version 0.4.2
 
 ### Added

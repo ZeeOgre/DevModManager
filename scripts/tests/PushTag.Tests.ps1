@@ -71,6 +71,21 @@ try {
 	$remoteHead = Invoke-Git @('--git-dir', $remote, 'rev-parse', 'refs/heads/main')
 	if ($localHead -ne $remoteHead) { throw 'Release commit was not pushed.' }
 
+	$result = Invoke-Release
+	if ($result.ExitCode -ne 0 -or $result.Output -notmatch 'no release needed') { throw "Repeating a release should be a no-op: $($result.Output)" }
+	if ((Invoke-Git @('-C', $repo, 'rev-parse', 'HEAD')) -ne $localHead) { throw 'Repeated release created a commit.' }
+	if ((Get-Content (Join-Path $repo 'DMM.Standalone.DependencyChecker\Properties\version.txt') -Raw).Trim() -ne '1.0.1') { throw 'Repeated release changed the version.' }
+
+	Invoke-Git @('--git-dir', $remote, 'update-ref', '-d', 'refs/tags/v1.0.1') | Out-Null
+	$result = Invoke-Release
+	if ($result.ExitCode -ne 0 -or $result.Output -notmatch 'Pushed existing tag') { throw "Retry should push the existing tag: $($result.Output)" }
+	if ((Invoke-Git @('--git-dir', $remote, 'rev-parse', 'refs/tags/v1.0.1')) -ne $localTag) { throw 'Retry did not restore the original tag.' }
+
+	Invoke-Git @('--git-dir', $remote, 'update-ref', 'refs/tags/v1.0.1', $originalHead) | Out-Null
+	$result = Invoke-Release
+	if ($result.ExitCode -eq 0 -or $result.Output -notmatch 'does not match the local tag') { throw "A mismatched existing tag must fail: $($result.Output)" }
+	Invoke-Git @('--git-dir', $remote, 'update-ref', 'refs/tags/v1.0.1', $localTag) | Out-Null
+
 	Add-Content (Join-Path $repo 'CHANGELOG.md') "`n## Version 1.0.2`n- Another release."
 	Invoke-Git @('-C', $repo, 'remote', 'set-url', 'origin', (Join-Path $testRoot 'missing.git')) | Out-Null
 	$result = Invoke-Release
