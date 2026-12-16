@@ -5,10 +5,13 @@
 ### Added
 - Nothing yet.
 
+## Version 0.4.4
+
 ### Changed
 - Update publishing actions to Node 24 and replace deprecated release-asset uploads with the GitHub CLI.
 
 ### Fixed
+- Discover unqualified Papyrus script names referenced by plugins when the script is available as a loose file or in a parent archive.
 - Use trim-safe JSON serialization for shared catalog, metadata, store enrichment, and GitHub repository requests.
 
 ## Version 0.4.3
