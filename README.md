@@ -99,6 +99,8 @@ This file is omitted when using `--silent`.
 dmmdeps.exe "C:\Games\Starfield\Data\YourMod.esm"
 ```
 
+Script discovery scans plugin text for both unqualified and namespaced script names, checks them against loose scripts and the parent archive index, then follows references in compiled PEX files. Because the plugin scan matches text rather than decoding script records, matching unrelated text can produce false positives, and scripts absent from both loose files and the parent index cannot be identified as roots.
+
 ### Custom development layout
 
 ```powershell

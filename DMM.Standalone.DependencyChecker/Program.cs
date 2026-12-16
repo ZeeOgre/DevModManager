@@ -1751,35 +1751,32 @@ namespace DmmDep
 
 
 
-        // Find colon-delimited tokens in plugin that correspond to valid scripts
-        private static HashSet<string> ExtractScriptNamesFromPlugin(byte[] pluginBytes, string gameRoot, IReadOnlyDictionary<string, string> parentArchiveIndex)
+        // Find plugin tokens that correspond to available scripts.
+        internal static HashSet<string> ExtractScriptNamesFromPlugin(byte[] pluginBytes, string gameRoot, IReadOnlyDictionary<string, string> parentArchiveIndex)
         {
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var checkedCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             // Raw ASCII view of the whole plugin.
             // In practice Starfield script names show up as plain ASCII tokens.
             string text = Encoding.ASCII.GetString(pluginBytes);
 
-            // Match tokens like Foo:Bar or Foo:Bar:Baz etc.
-            // First segment: [A-Za-z0-9_]+
-            // Then one or more ":segment" parts.
-            var rx = new Regex(@"\b([A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)+)\b",
+            // Script names may be unqualified or contain colon-delimited namespaces.
+            var rx = new Regex(@"\b([A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)*)\b",
                                RegexOptions.Multiline);
 
             foreach (Match m in rx.Matches(text))
             {
-                string candidate = m.Groups[1].Value.Trim();
-                if (candidate.Length == 0)
+                string candidate = m.Groups[1].Value;
+                if (!checkedCandidates.Add(candidate))
                     continue;
 
                 string pscRel = ScriptNameToPscRel(candidate);
                 string pexRel = ScriptNameToPexRel(candidate);
 
-                string fullPsc = Path.Combine(gameRoot, pscRel);
-                string fullPex = Path.Combine(gameRoot, pexRel);
-
                 // Parent scripts may exist only inside an archive.
-                if (File.Exists(fullPsc) || File.Exists(fullPex) || parentArchiveIndex.ContainsKey(pexRel.ToLowerInvariant()))
+                if (parentArchiveIndex.ContainsKey(pexRel.ToLowerInvariant()) ||
+                    File.Exists(Path.Combine(gameRoot, pscRel)) || File.Exists(Path.Combine(gameRoot, pexRel)))
                 {
                     names.Add(candidate);
                 }

@@ -68,6 +68,34 @@ public sealed class PexDependenciesTests : IDisposable
     }
 
     [Fact]
+    public void PluginScanFindsUnqualifiedAndNamespacedScriptsAndWalksTheirDependencies()
+    {
+        WriteScript("tg_mainquest", Fixture("Mod:Dependency"));
+        WriteScript("Mod:Dependency", Fixture("tg_mainquest"));
+        WriteScript("Mod:Qualified", Fixture("tg_mainquest"));
+        string source = Path.Combine(directory, "Data", "Scripts", "Source", "SourceOnly.psc");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        File.WriteAllText(source, "Scriptname SourceOnly");
+        var parents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Key("Quest")] = "Starfield.ba2",
+            [Key("CoreScript")] = "Starfield.ba2"
+        };
+        byte[] plugin = Encoding.ASCII.GetBytes("\0tg_mainquest\0TG_MAINQUEST\0Mod:Qualified\0CoreScript\0SourceOnly\0NotAScript\0");
+
+        var roots = Program.ExtractScriptNamesFromPlugin(plugin, directory, parents);
+        var result = PexScriptWalker.Walk(roots, directory, parents);
+
+        Assert.True(roots.SetEquals(new[] { "tg_mainquest", "Mod:Qualified", "CoreScript", "SourceOnly" }));
+        Assert.Contains("tg_mainquest", result.LooseScripts);
+        Assert.Contains("Mod:Qualified", result.LooseScripts);
+        Assert.Contains("Mod:Dependency", result.LooseScripts);
+        Assert.Equal("Starfield.ba2", result.ParentScripts["CoreScript"]);
+        Assert.Contains("SourceOnly", result.MissingScripts);
+        Assert.DoesNotContain("NotAScript", result.MissingScripts);
+    }
+
+    [Fact]
     public void TruncatedPexFailsExplicitly()
     {
         string path = WriteScript("Root", Fixture()[..^1]);
