@@ -25,7 +25,7 @@ try {
     $heading = [Regex]::Match($markdown, $headingPattern)
 
     if (-not $heading.Success) {
-        throw "DMMDeps version.txt is $Version, but CHANGELOG.md does not contain a non-empty `"## Version $Version`" section. Add release notes before running FullRelease."
+        throw "CHANGELOG.md does not contain a non-empty `"## Version $Version`" section. Add release notes for $Version before running FullRelease."
     }
 
     $contentStart = $heading.Index + $heading.Length
@@ -43,7 +43,7 @@ try {
     }
 
     if (-not $notes -or -not $meaningfulLines) {
-        throw "DMMDeps version.txt is $Version, but CHANGELOG.md does not contain a non-empty `"## Version $Version`" section. Add release notes before running FullRelease."
+        throw "CHANGELOG.md does not contain a non-empty `"## Version $Version`" section. Add release notes for $Version before running FullRelease."
     }
 
     if ($OutputPath) {

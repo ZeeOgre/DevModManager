@@ -26,8 +26,8 @@ Paragraph two.
 - Older notes must not be returned.
 '@ | Set-Content -LiteralPath $changelog -NoNewline
 
-    $actual = (& $extractor -Version 1.2.3 -ChangelogPath $changelog) -join [Environment]::NewLine
-    Assert-Equal "### Added$([Environment]::NewLine)- **Preserved** ``Markdown``.$([Environment]::NewLine)$([Environment]::NewLine)Paragraph two." $actual 'Extraction must preserve Markdown and stop at the next level-two heading.'
+    $actual = ((& $extractor -Version 1.2.3 -ChangelogPath $changelog) -join "`n") -replace "`r`n", "`n"
+    Assert-Equal "### Added`n- **Preserved** ``Markdown``.`n`nParagraph two." $actual 'Extraction must preserve Markdown and stop at the next level-two heading.'
 
     "## [2.0.0]`n- Alternate heading works." | Set-Content $changelog -NoNewline
     Assert-Equal '- Alternate heading works.' ((& $extractor -Version 2.0.0 -ChangelogPath $changelog) -join '') 'Bracketed version heading was not recognized.'

@@ -511,6 +511,11 @@ namespace DmmDep
                 CollectBiomeMapsFromPndtFull(manifest, achlistPaths, nifRelPaths, Path.GetFileName(pluginPath), pluginBytes, gameRoot, xboxDataRoot);
 
 
+                // Generated NPC faces have no explicit model path in the plugin.
+                foreach (string face in FaceGenNifs(pluginBytes, Path.GetFileName(pluginPath), gameRoot))
+                    if (nifRelPaths.Add(face))
+                        AddFile(manifest, achlistPaths, face, FileKind.Nif, "npc-facegen", gameRoot, xboxDataRoot);
+
                 // ---- 2. NIF -> MAT + MeshPath + RIG ----
                 Log.Info("[2] Scanning NIFs for MAT, mesh stems, and RIG... meshes come from nifs (which are in meshes) but are stored in geometries... confused yet?");
                 var nifReader = new NifReader();
@@ -1757,31 +1762,45 @@ namespace DmmDep
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var checkedCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // Raw ASCII view of the whole plugin.
-            // In practice Starfield script names show up as plain ASCII tokens.
-            string text = Encoding.ASCII.GetString(pluginBytes);
-
             // Script names may be unqualified or contain colon-delimited namespaces.
             var rx = new Regex(@"\b([A-Za-z_][A-Za-z0-9_]*(?::[A-Za-z_][A-Za-z0-9_]*)*)\b",
                                RegexOptions.Multiline);
 
-            foreach (Match m in rx.Matches(text))
+            void Scan(string text)
             {
-                string candidate = m.Groups[1].Value;
-                if (!checkedCandidates.Add(candidate))
-                    continue;
-
-                string pscRel = ScriptNameToPscRel(candidate);
-                string pexRel = ScriptNameToPexRel(candidate);
-
-                // Parent scripts may exist only inside an archive.
-                if (parentArchiveIndex.ContainsKey(pexRel.ToLowerInvariant()) ||
-                    File.Exists(Path.Combine(gameRoot, pscRel)) || File.Exists(Path.Combine(gameRoot, pexRel)))
+                foreach (Match m in rx.Matches(text))
                 {
-                    names.Add(candidate);
+                    string candidate = m.Groups[1].Value;
+                    if (!checkedCandidates.Add(candidate))
+                        continue;
+
+                    string pscRel = ScriptNameToPscRel(candidate);
+                    string pexRel = ScriptNameToPexRel(candidate);
+
+                    // Parent scripts may exist only inside an archive.
+                    if (parentArchiveIndex.ContainsKey(pexRel.ToLowerInvariant()) ||
+                        File.Exists(Path.Combine(gameRoot, pscRel)) || File.Exists(Path.Combine(gameRoot, pexRel)))
+                    {
+                        names.Add(candidate);
+                    }
                 }
             }
 
+            Scan(Encoding.ASCII.GetString(pluginBytes));
+            // Compressed VMAD data is invisible to the raw plugin scan. Reuse the
+            // same candidate cache and restrict the extra search to script metadata.
+            foreach (var record in PluginRecords(pluginBytes))
+            {
+                if (!record.Compressed || record.Deleted) continue;
+                var data = TryDecompressRecordPayload(Slice(pluginBytes, record.Start, record.Size));
+                if (data == null)
+                {
+                    Log.Warn($"Cannot decompress {record.Type} {record.FormId:X8} for script discovery.");
+                    continue;
+                }
+                foreach (string vmad in ExtractStringSubrecords(data, "VMAD"))
+                    Scan(vmad);
+            }
             return names;
         }
 
@@ -1951,94 +1970,91 @@ namespace DmmDep
                 Log.Info($"[4b] PNDT MODL NIF results: found {nifFound}, missing {nifMissing}");
         }
 
-        /// <summary>
-        /// Extracts PNDT strings (FULL + MODL) from the binary plugin.
-        /// Handles GRUP containers and compressed record payloads.
-        /// </summary>
+        private readonly record struct PluginRecord(string Type, uint Flags, uint FormId, int Start, int Size)
+        {
+            public bool Compressed => (Flags & 0x40000) != 0;
+            public bool Deleted => (Flags & 0x20) != 0;
+        }
+
+        // GRUP sizes include the header. Ordinary record sizes count only the payload.
+        private static IEnumerable<PluginRecord> PluginRecords(byte[] bytes)
+        {
+            const int header = 24;
+            var ends = new Stack<int>();
+            ends.Push(bytes.Length);
+            int pos = 0;
+            while (ends.Count > 0)
+            {
+                int remaining = ends.Peek() - pos;
+                if (remaining == 0)
+                {
+                    ends.Pop();
+                    continue;
+                }
+                if (remaining < header) yield break;
+                string type = ReadFourCC(bytes, pos);
+                uint size = ReadU32(bytes, pos + 4);
+                if (type == "GRUP")
+                {
+                    if (size < header || size > remaining) yield break;
+                    ends.Push(pos + (int)size);
+                    pos += header;
+                    continue;
+                }
+                if (size > remaining - header) yield break;
+                yield return new PluginRecord(type, ReadU32(bytes, pos + 8), ReadU32(bytes, pos + 12),
+                    pos + header, (int)size);
+                pos += header + (int)size;
+            }
+        }
+
+        internal static IEnumerable<string> FaceGenNifs(byte[] pluginBytes, string pluginFile, string gameRoot)
+        {
+            const string root = @"Data\Meshes\Actors\Character\FaceGenData\FaceGeom";
+            string name = Path.GetFileName(pluginFile);
+            // An ESP may already have its runtime assets under the ESM name, like voice files.
+            string primary = Path.Combine(root, name);
+            string runtime = Path.Combine(root, Path.ChangeExtension(name, ".esm"));
+            bool hasPrimary = Directory.Exists(Path.Combine(gameRoot, primary));
+            bool hasRuntime = name.EndsWith(".esp", StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(Path.Combine(gameRoot, runtime));
+            // Appearance data alone does not imply a generated face was exported.
+            if (!hasPrimary && !hasRuntime) yield break;
+
+            var seen = new HashSet<uint>();
+            foreach (var record in PluginRecords(pluginBytes))
+            {
+                if (record.Type != "NPC_" || record.Deleted) continue;
+                uint localId = record.FormId & 0x00FFFFFF;
+                if (localId == 0 || !seen.Add(localId)) continue;
+                string file = $"{localId:X8}.nif";
+                string rel = Path.Combine(primary, file);
+                if (hasPrimary && File.Exists(Path.Combine(gameRoot, rel)))
+                    yield return rel;
+                else if (hasRuntime)
+                {
+                    rel = Path.Combine(runtime, file);
+                    if (File.Exists(Path.Combine(gameRoot, rel))) yield return rel;
+                }
+            }
+        }
+
         private static PndtExtract ExtractPndtStrings(byte[] pluginBytes)
         {
             var results = new PndtExtract();
-
-            const int HeaderSize = 24;
-            int len = pluginBytes.Length;
-            int offset = 0;
-
-            // Stack of GRUP end offsets. We "enter" a GRUP by pushing its end,
-            // then continue parsing records inside it linearly until we hit the end.
-            var grupEnds = new Stack<int>();
-
-            while (offset + HeaderSize <= len)
+            foreach (var record in PluginRecords(pluginBytes))
             {
-                // If we reached the end of the current GRUP, pop and continue.
-                while (grupEnds.Count > 0 && offset >= grupEnds.Peek())
-                    grupEnds.Pop();
-
-                // Record type (4cc)
-                string type = ReadFourCC(pluginBytes, offset);
-                uint sizeOrGroupSize = ReadU32(pluginBytes, offset + 4);
-
-                if (type == "GRUP")
-                {
-                    // In Bethesda plugins, GRUP "size" is total group size INCLUDING header.
-                    int groupTotalSize = checked((int)sizeOrGroupSize);
-                    int groupEnd = offset + groupTotalSize;
-
-                    if (groupTotalSize < HeaderSize || groupEnd > len)
-                    {
-                        // Corrupt or unexpected; bail safely to avoid infinite loops
-                        break;
-                    }
-
-                    // Enter GRUP: push end, then move to first child record (right after header)
-                    grupEnds.Push(groupEnd);
-                    offset += HeaderSize;
-                    continue;
-                }
-
-                // Normal record: header includes dataSize at +4
-                int dataSize = checked((int)sizeOrGroupSize);
-                int dataStart = offset + HeaderSize;
-                int next = dataStart + dataSize;
-
-                if (dataSize < 0 || next > len)
-                {
-                    // Corrupt; stop
-                    break;
-                }
-
-                if (type == "PNDT")
-                {
-                    uint flags = ReadU32(pluginBytes, offset + 8);
-
-                    byte[] payload = Slice(pluginBytes, dataStart, dataSize);
-                    byte[] recordData = payload;
-
-                    // Compressed flag: 0x00040000 (same convention as TES5/FO4/Starfield)
-                    const uint CompressedFlag = 0x00040000;
-                    if ((flags & CompressedFlag) != 0 && payload.Length >= 5)
-                    {
-                        recordData = TryDecompressRecordPayload(payload) ?? payload;
-                    }
-
-                    // BIOM name now comes from ANAM, not FULL
-                    foreach (var anam in ExtractStringSubrecords(recordData, "ANAM"))
-                    {
-                        if (!string.IsNullOrWhiteSpace(anam))
-                            results.Anam.Add(anam.Trim());
-                    }
-
-                    foreach (var modl in ExtractStringSubrecords(recordData, "MODL"))
-                    {
-                        if (!string.IsNullOrWhiteSpace(modl))
-                            results.Modl.Add(modl.Trim());
-                    }
-                }
-
-                offset = next;
+                if (record.Type != "PNDT") continue;
+                byte[] payload = Slice(pluginBytes, record.Start, record.Size);
+                byte[] recordData = record.Compressed ? TryDecompressRecordPayload(payload) ?? payload : payload;
+                foreach (var anam in ExtractStringSubrecords(recordData, "ANAM"))
+                    if (!string.IsNullOrWhiteSpace(anam)) results.Anam.Add(anam.Trim());
+                foreach (var modl in ExtractStringSubrecords(recordData, "MODL"))
+                    if (!string.IsNullOrWhiteSpace(modl)) results.Modl.Add(modl.Trim());
             }
-
             return results;
         }
+
         private static int SeedAchlistCandidatesFromExisting(string achlistPath, HashSet<string> achlist)
         {
             try

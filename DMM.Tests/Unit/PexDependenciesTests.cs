@@ -96,6 +96,90 @@ public sealed class PexDependenciesTests : IDisposable
     }
 
     [Fact]
+    public void AcceptsBodyOnlySizeButRejectsOtherSizesAndTrailingBytes()
+    {
+        var result = PexDependencies.Read(WriteScript("BodyOnly", Fixture(sizeAdjustment: -4)));
+        Assert.Contains(result.References, r => r.Name == "Quest");
+        Assert.Throws<InvalidDataException>(() => PexDependencies.Read(WriteScript("Bad", Fixture(sizeAdjustment: -2))));
+        Assert.Throws<InvalidDataException>(() => PexDependencies.Read(WriteScript("Extra", [.. Fixture(sizeAdjustment: -4), 0])));
+    }
+
+    private static byte[] Record(string type, uint id, uint flags = 0, params byte[] payload)
+    {
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        writer.Write(Encoding.ASCII.GetBytes(type));
+        writer.Write(payload.Length + (type == "GRUP" ? 24 : 0));
+        writer.Write(flags);
+        writer.Write(id);
+        writer.Write(0L);
+        writer.Write(payload);
+        return output.ToArray();
+    }
+
+    [Theory]
+    [InlineData("Crew.esm", "Crew.esm")]
+    [InlineData("Crew.esp", "Crew.esp")]
+    [InlineData("Crew.esp", "Crew.esm")]
+    [InlineData("Crew.esl", "Crew.esl")]
+    public void FaceGenUsesActiveNpcLocalIdsAndExistingFiles(string plugin, string folder)
+    {
+        string root = Path.Combine(@"Data\Meshes\Actors\Character\FaceGenData\FaceGeom", folder);
+        Directory.CreateDirectory(Path.Combine(directory, root));
+        foreach (int id in new[] { 0x801, 0x802, 0x803, 0x804 })
+            File.WriteAllBytes(Path.Combine(directory, root, $"{id:X8}.nif"), []);
+        byte[] bytes = Record("GRUP", 0, 0, [
+            .. Record("NPC_", 0x01000801, 0x40000),
+            .. Record("NPC_", 0x01000802, 0x20),
+            .. Record("ACHR", 0x01000803),
+            .. Record("NPC_", 0x01000805)]);
+        Assert.Equal(Path.Combine(root, "00000801.nif"), Assert.Single(Program.FaceGenNifs(bytes, plugin, directory)));
+        Assert.Empty(Program.FaceGenNifs(bytes[..^1], plugin, directory));
+    }
+
+    [Fact]
+    public void FaceGenOnlyProbesMatchingFoldersAndPrefersEspOverEsm()
+    {
+        byte[] bytes = Record("NPC_", 0x02000C69);
+        Assert.Empty(Program.FaceGenNifs(bytes, "Crew.esp", directory));
+        const string root = @"Data\Meshes\Actors\Character\FaceGenData\FaceGeom";
+        foreach (string folder in new[] { "Crew.esp", "Crew.esm" })
+        {
+            string path = Path.Combine(directory, root, folder);
+            Directory.CreateDirectory(path);
+            File.WriteAllBytes(Path.Combine(path, "00000C69.nif"), []);
+        }
+        Assert.Empty(Program.FaceGenNifs(bytes, "Other.esp", directory));
+        Assert.Equal(Path.Combine(root, "Crew.esp", "00000C69.nif"),
+            Assert.Single(Program.FaceGenNifs(bytes, "Crew.esp", directory)));
+    }
+
+    [Fact]
+    public void CompressedNpcDiscoversScriptsOnlyInsideVmad()
+    {
+        WriteScript("Crew:CrimeResponse", Fixture());
+        WriteScript("Unrelated", Fixture());
+        using var payload = new MemoryStream();
+        using (var writer = new BinaryWriter(payload, Encoding.UTF8, true))
+        {
+            foreach (var (tag, text) in new[] { ("EDID", "Unrelated"), ("VMAD", "Crew:CrimeResponse") })
+            {
+                writer.Write(Encoding.ASCII.GetBytes(tag));
+                writer.Write((ushort)(text.Length + 1));
+                writer.Write(Encoding.ASCII.GetBytes(text));
+                writer.Write((byte)0);
+            }
+        }
+        using var compressed = new MemoryStream();
+        compressed.Write(BitConverter.GetBytes((int)payload.Length));
+        using (var z = new System.IO.Compression.ZLibStream(compressed, System.IO.Compression.CompressionLevel.Optimal, true))
+            z.Write(payload.ToArray());
+        var bytes = Record("GRUP", 0, 0, Record("NPC_", 0x01000801, 0x40000, compressed.ToArray()));
+        var roots = Program.ExtractScriptNamesFromPlugin(bytes, directory, new Dictionary<string, string>());
+        Assert.Equal("Crew:CrimeResponse", Assert.Single(roots));
+    }
+
+    [Fact]
     public void TruncatedPexFailsExplicitly()
     {
         string path = WriteScript("Root", Fixture()[..^1]);
@@ -113,7 +197,7 @@ public sealed class PexDependenciesTests : IDisposable
         return path;
     }
 
-    private static byte[] Fixture(string? onlyType = null)
+    private static byte[] Fixture(string? onlyType = null, int sizeAdjustment = 0)
     {
         string[] table =
         {
@@ -171,7 +255,7 @@ public sealed class PexDependenciesTests : IDisposable
         writer.Write((byte)25); Value(1, 10); Value(1, 11); Value(1, 12); Value(3, 1); Value(2, 27);
         long end = output.Position;
         output.Position = sizePosition;
-        writer.Write((uint)(end - sizePosition));
+        writer.Write((uint)(end - sizePosition + sizeAdjustment));
         output.Position = end;
         return output.ToArray();
     }

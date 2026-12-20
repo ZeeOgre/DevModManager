@@ -10,6 +10,17 @@
     <TriggerGitHubRelease Condition="'$(TriggerGitHubRelease)' == ''">false</TriggerGitHubRelease>
   </PropertyGroup>
 
+  <Target Name="ValidateGitHubRelease"
+          BeforeTargets="PublishOnBuild"
+          Condition="'$(Configuration)' == 'FullRelease'
+                     and '$(TriggerGitHubRelease)' == 'true'
+                     and '$(IsCI)' != 'true'
+                     and '$(DesignTimeBuild)' != 'true'
+                     and '$(SkipNestedPublish)' != 'true'">
+    <Message Importance="High" Text="Validating release notes and working tree before publishing" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;&amp; '$(MSBuildProjectDirectory)\..\scripts\push-tag.ps1' -AutoCommit -Preflight -RepoRoot '$(MSBuildProjectDirectory)\..\'&quot;" />
+  </Target>
+
   <Target Name="TriggerGitHubRelease"
           AfterTargets="Build"
           Condition="'$(Configuration)' == 'FullRelease'

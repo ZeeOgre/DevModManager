@@ -116,8 +116,9 @@ internal static class PexDependencies
         {
             StringRef();
             uint size = reader.ReadUInt32();
-            long end = reader.BaseStream.Position + size - 4L;
-            if (size < 4 || end > reader.BaseStream.Length)
+            // Starfield PEX writers either count the size field itself or only the body.
+            long bodyStart = reader.BaseStream.Position;
+            if (size < sizeof(uint) || bodyStart + size - sizeof(uint) > reader.BaseStream.Length)
                 throw new InvalidDataException("Invalid PEX object size.");
             TypeRef(); StringRef(); reader.ReadByte(); reader.ReadUInt32(); StringRef();
             int structs = reader.ReadUInt16();
@@ -146,7 +147,8 @@ internal static class PexDependencies
                 int functions = reader.ReadUInt16();
                 for (int j = 0; j < functions; j++) Function(false);
             }
-            if (reader.BaseStream.Position != end)
+            long consumed = reader.BaseStream.Position - bodyStart;
+            if (size != consumed && size != consumed + sizeof(uint))
                 throw new InvalidDataException("PEX object size does not match its contents.");
         }
 

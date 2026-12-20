@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## Version 0.4.5 
 
 ### Added
-- Nothing yet.
+- tweaks to adjust the GitHub Actions workflow for publishing, including updating to Node 24 and replacing deprecated release-asset uploads with the GitHub CLI.
+- update to fix the pex "second format" recognition, which was previously failing to detect some valid PEX files.
+- added a check for face files, checking presence of the `face` block in NIF files and reporting missing face files in the dependency report.
+- added a check for missing `face` blocks in NIF files, which can indicate missing face files and cause issues with certain mods.
+- Added lookup for face files, when npc records are present.
 
 ## Version 0.4.4
 

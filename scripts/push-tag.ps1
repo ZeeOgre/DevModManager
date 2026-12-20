@@ -2,7 +2,8 @@ param(
     [switch] $Force,
     [switch] $AutoCommit,
     [string] $Tag,
-    [string] $RepoRoot
+    [string] $RepoRoot,
+    [switch] $Preflight
 )
 
 # Determine repo root path in a way compatible with Windows PowerShell (no inline if-expression)
@@ -100,6 +101,14 @@ function Assert-ReleaseNotes([string] $Version) {
         $message | Out-File -FilePath $dbgFile -Append -Encoding utf8
         throw $message
     }
+}
+
+function Get-NextReleaseVersion([string] $Path) {
+    if (-not $Path) { throw 'Cannot auto-bump version: no version.txt found to update.' }
+    $current = (Get-Content $Path -Raw).Trim()
+    $match = [regex]::Match($current, '^v?(\d+)\.(\d+)\.(\d+)$')
+    if (-not $match.Success) { throw "version.txt contains unexpected format: '$current' (expected MAJOR.MINOR.PATCH)" }
+    return '{0}.{1}.{2}' -f [int]$match.Groups[1].Value, [int]$match.Groups[2].Value, ([int]$match.Groups[3].Value + 1)
 }
 
 # Ensure git is available
@@ -238,6 +247,10 @@ if ($tagAlreadyExists -and -not $hasUncommittedChanges) {
         throw "Cannot verify whether tag $Tag points to HEAD: $($headRes.StdErr) $($tagCommitRes.StdErr)"
     }
     if ($headRes.StdOut.Trim() -eq $tagCommitRes.StdOut.Trim()) {
+        if ($Preflight) {
+            Write-Host "Release preflight passed; existing tag $Tag will be checked on origin after the build."
+            exit 0
+        }
         $remoteRes = Run-Git "ls-remote" "--tags" "origin" "refs/tags/$Tag"
         if ($remoteRes.ExitCode -ne 0) {
             throw "Cannot check remote tag $Tag`: $($remoteRes.StdErr)"
@@ -266,6 +279,8 @@ if ($tagAlreadyExists -and -not $hasUncommittedChanges) {
 # Fail before creating commits or tags if the release workflow cannot find its notes.
 if ($tagSource -eq 'version-file' -and -not $tagAlreadyExists) {
     Assert-ReleaseNotes $Tag.TrimStart('v')
+} elseif ($tagAlreadyExists -and ($AutoCommit -or $Force)) {
+    Assert-ReleaseNotes (Get-NextReleaseVersion $versionFilePath)
 }
 
 # Handle uncommitted changes
@@ -315,6 +330,11 @@ if ($hasUncommittedChanges -and -not $Force) {
             exit 3
         }
 
+        if ($Preflight) {
+            Write-Host 'Release preflight passed; no changes were committed or pushed.'
+            exit 0
+        }
+
         # If tag exists, we'll bump version and commit everything together
         # If tag doesn't exist, commit changes now so we can tag the current state
         if (-not $tagAlreadyExists) {
@@ -346,6 +366,11 @@ if ($hasUncommittedChanges -and -not $Force) {
     }
 }
 
+if ($Preflight) {
+    Write-Host 'Release preflight passed; no changes were committed or pushed.'
+    exit 0
+}
+
 # Check if tag already exists (local)
 $TagCreated = $false
 if ($tagAlreadyExists) {
@@ -362,21 +387,7 @@ if ($tagAlreadyExists) {
         for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             "Auto-bump attempt $attempt/$maxAttempts" | Out-File -FilePath $dbgFile -Append -Encoding utf8
 
-            # Read and parse current version
-            $curText = (Get-Content $versionFilePath -Raw).Trim()
-            $m = [System.Text.RegularExpressions.Regex]::Match($curText, "^v?(\d+)\.(\d+)\.(\d+)$")
-            if (-not $m.Success) {
-                Write-Error "version.txt contains unexpected format: '$curText' (expected MAJOR.MINOR.PATCH)"
-                "Auto-bump refused: version file format unexpected: $curText" | Out-File -FilePath $dbgFile -Append -Encoding utf8
-                exit 5
-            }
-            $major = [int]$m.Groups[1].Value
-            $minor = [int]$m.Groups[2].Value
-            $patch = [int]$m.Groups[3].Value
-
-            # bump
-            $patch++
-            $newVer = "{0}.{1}.{2}" -f $major, $minor, $patch
+            $newVer = Get-NextReleaseVersion $versionFilePath
             Assert-ReleaseNotes $newVer
 
             # Write new version (no leading v in file)
@@ -511,6 +522,9 @@ if (-not $TagCreated) {
     }
     Write-Host "Created tag $Tag"
     "Created tag $Tag" | Out-File -FilePath $dbgFile -Append -Encoding utf8
+
+    $pushCommitRes = Run-Git "push" "origin" "HEAD"
+    if ($pushCommitRes.ExitCode -ne 0) { throw "Failed to push release commit to origin: $($pushCommitRes.StdErr)" }
 
     # Push tag to origin (robust handling)
     "Attempting to push tag $Tag to origin" | Out-File -FilePath $dbgFile -Append -Encoding utf8

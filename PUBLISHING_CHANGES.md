@@ -46,16 +46,16 @@
 dotnet build DMM.Standalone.DependencyChecker\DMM.Standalone.DependencyChecker.csproj -c Release
 ```
 
-**Publish Both Versions** (triggers on FullRelease configuration):
+**Publish Both Versions** without triggering a release:
 ```powershell
-dotnet build DMM.Standalone.DependencyChecker\DMM.Standalone.DependencyChecker.csproj -c FullRelease /p:EnableLocalReleaseTrigger=false
+dotnet build DMM.Standalone.DependencyChecker\DMM.Standalone.DependencyChecker.csproj -c FullRelease /p:TriggerGitHubRelease=false
 ```
 
 Outputs will be in: `DMM.Standalone.DependencyChecker\dist\`
 - `dist\dmmdeps\` - framework-dependent (multiple files)
 - `dist\dmmdeps_fat.exe` - self-contained (single file)
 
-The IDE FullRelease configuration can also auto-commit allowed release changes and push a tag. Before running it, add a non-empty `CHANGELOG.md` section for the version being released; if there are new changes and the current version is already tagged, add the next patch version's section. The release script validates those notes before changing the version or creating a commit. Rebuilding an already released, unchanged commit is a no-op; if its local tag has not reached the remote, the script retries the push. Changes outside its allowlist must be committed separately.
+The IDE FullRelease configuration can also auto-commit allowed release changes and push a tag. Before running it, add a non-empty `CHANGELOG.md` section for the version being released; if there are new changes and the current version is already tagged, add the next patch version's section. The release preflight checks the notes and allowed paths before publishing, and the script checks again before creating a commit. Rebuilding an already released, unchanged commit is a no-op; if its local tag has not reached the remote, the script retries the push. Changes outside its allowlist must be committed separately. You can run the preflight alone with `powershell -NoProfile -File .\scripts\push-tag.ps1 -AutoCommit -Preflight -RepoRoot .`; it does not commit or push.
 
 ### Testing the Builds
 
